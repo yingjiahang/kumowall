@@ -54,6 +54,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var player: AVQueuePlayer?
     private var looper: AVPlayerLooper?
     private var looperObs: NSKeyValueObservation?
+    private var itemObs: NSKeyValueObservation?
     private var loadTask: Task<Void, Never>?
     private var loadGen = 0                 // bumped per load, so a late result from an old one is ignored
     private var walls: [Wall] = []
@@ -61,7 +62,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var source: String?             // video actually loaded; differs from the saved one while that's missing
     private var waitingForSaved = false     // the saved video was missing (e.g. a drive not mounted yet)
     private var ready = false, playing = false, loadFailed = false
-    private var manualPause = false, locked = false, screensAsleep = false, screenSaver = false
+    private var manualPause = false, locked = false, switchedOut = false, screensAsleep = false, screenSaver = false
     private var onBattery = false, lowPower = false, hot = false, appInFront = false, allCovered = false
 
     // MARK: Settings (~/Library/Preferences/io.github.yingjiahang.kumowall.plist)
@@ -167,9 +168,14 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         let nc = NotificationCenter.default
         nc.addObserver(self, selector: #selector(screensChanged), name: NSApplication.didChangeScreenParametersNotification, object: nil)
-        nc.addObserver(self, selector: #selector(powerChanged), name: .NSProcessInfoPowerStateDidChange, object: nil)
-        nc.addObserver(self, selector: #selector(powerChanged), name: ProcessInfo.thermalStateDidChangeNotification, object: nil)
         nc.addObserver(self, selector: #selector(powerChanged), name: kPowerChanged, object: nil)
+        // Low Power Mode and heat changes are posted on a background thread: hop to the main one
+        // before touching the player or the menu bar.
+        for name in [Notification.Name.NSProcessInfoPowerStateDidChange, ProcessInfo.thermalStateDidChangeNotification] {
+            nc.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor in self?.powerChanged() }
+            }
+        }
 
         // AC/battery changes. The callback runs on the main run loop; it can't capture, so it posts.
         if let src = IOPSNotificationCreateRunLoopSource({ _ in
@@ -181,8 +187,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func screensSlept() { screensAsleep = true; updatePlayState() }
     @objc private func screensWoke() { screensAsleep = false; updatePlayState() }
-    @objc private func sessionResigned() { locked = true; updatePlayState() }     // fast user switching
-    @objc private func sessionActivated() { locked = false; updatePlayState() }
+    @objc private func sessionResigned() { switchedOut = true; updatePlayState() }     // fast user switching
+    @objc private func sessionActivated() { switchedOut = false; updatePlayState() }
     @objc private func screenLocked() { locked = true; updatePlayState() }
     @objc private func screenUnlocked() { locked = false; updatePlayState() }
     @objc private func saverStarted() { screenSaver = true; updatePlayState() }
@@ -267,6 +273,11 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard looper.status == .failed else { return }
             Task { @MainActor in self?.didFail(gen: gen) }
         }
+        // An item can also fail on its own later, e.g. when the drive holding the video is unplugged.
+        itemObs = p.observe(\.currentItem?.status) { [weak self] player, _ in
+            guard player.currentItem?.status == .failed else { return }
+            Task { @MainActor in self?.didFail(gen: gen) }
+        }
         looper = l
         player = p
         ready = true
@@ -285,6 +296,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         loadTask = nil
         looperObs?.invalidate()
         looperObs = nil
+        itemObs?.invalidate()
+        itemObs = nil
         looper?.disableLooping()
         looper = nil
         player?.pause()
@@ -368,7 +381,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func updatePlayState() {
-        let blocked = manualPause || locked || screensAsleep || screenSaver || hot || lowPower || (pauseOnBattery && onBattery)
+        let blocked = manualPause || locked || switchedOut || screensAsleep || screenSaver || hot || lowPower || (pauseOnBattery && onBattery)
         let want = ready && player != nil && !walls.isEmpty && !blocked && !allCovered && !appInFront
         if want != playing {
             if want { player?.play() } else { player?.pause() }
@@ -389,6 +402,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if playing { return "Playing" }
         // Automatic pauses say why, so a still wallpaper never looks like a bug.
         if locked { return "Idle – Mac locked" }
+        if switchedOut { return "Idle – another user is using the Mac" }
         if screensAsleep { return "Idle – display asleep" }
         if screenSaver { return "Idle – screen saver" }
         if hot { return "Idle – Mac is hot" }
