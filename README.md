@@ -50,6 +50,18 @@ kumowall.exe "D:\videos\wallpaper.mp4"
 
 Settings are stored in `%APPDATA%\kumowall\kumowall.ini`.
 
+## macOS
+
+There's a native macOS version (macOS 13 Ventura or newer, Apple silicon and Intel) in `mac/`. It's one Swift file, `mac/kumowall.swift`.
+
+It works the same way. The video is hardware-decoded once for all displays and drawn under your desktop icons. Its audio track is never loaded. It pauses when windows or a full-screen app cover the desktop, when you lock your Mac, when the display sleeps, during the screen saver, on battery (you can turn that off), in Low Power Mode, and when your Mac is running hot. Nothing is polled: macOS tells kumowall about each of these, so it does no work at all while paused.
+
+To build it, you need the Xcode command line tools (`xcode-select --install`). Run `mac/build.sh`. The app ends up in `mac/build/kumowall.app`. By default it's a universal, ad-hoc-signed build. Set `ARCHS=arm64` to build for Apple silicon only. Set `KUMOWALL_SIGN_ID` to your Developer ID to sign it for notarization.
+
+The menu-bar cloud lets you pick a video, pause it, turn on Open at Login, or see About. To set a video, you can also drop it on the app icon or run `open -a kumowall video.mp4`.
+
+An ad-hoc-signed app downloaded from the internet is blocked the first time you open it. Right-click it, pick **Open**, then click **Open** again. On macOS 15, go to **System Settings > Privacy & Security** and click **Open Anyway**.
+
 ## License
 
 Copyright (C) 2026 Jiahang Ying
