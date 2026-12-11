@@ -424,8 +424,8 @@ static void wl_out_resize(struct out *o) {
     wl_surface_set_opaque_region(o->surface, opaque);
     wl_region_destroy(opaque);
     if (o->ewin) wl_egl_window_resize(o->ewin, pw, ph, 0, 0);
-    else {
-        o->ewin = wl_egl_window_create(o->surface, pw, ph);
+    else o->ewin = wl_egl_window_create(o->surface, pw, ph);
+    if (!o->egl) { // also retries one that failed before
         o->egl = eglCreatePlatformWindowSurface(egl_dpy, egl_cfg, o->ewin, NULL);
         if (o->egl == EGL_NO_SURFACE) { LOG("couldn't create a drawing surface (EGL error 0x%x)", eglGetError()); o->egl = NULL; }
     }
@@ -588,18 +588,19 @@ static bool wl_connect(void) {
 // ---------------------------------------------------------------------------------------------
 enum {
     A_CLIENT_LIST_STACKING, A_CLIENT_LIST, A_WM_STATE, A_STATE_HIDDEN, A_STATE_BELOW, A_STATE_STICKY,
-    A_STATE_SKIP_TASKBAR, A_STATE_SKIP_PAGER, A_WINDOW_TYPE, A_TYPE_DESKTOP, A_TYPE_DOCK, A_WM_DESKTOP, A_COUNT
+    A_STATE_SKIP_TASKBAR, A_STATE_SKIP_PAGER, A_WINDOW_TYPE, A_TYPE_DESKTOP, A_WM_DESKTOP, A_FRAME_EXTENTS, A_COUNT
 };
 static const char *const atom_names[A_COUNT] = {
     "_NET_CLIENT_LIST_STACKING", "_NET_CLIENT_LIST", "_NET_WM_STATE", "_NET_WM_STATE_HIDDEN", "_NET_WM_STATE_BELOW",
     "_NET_WM_STATE_STICKY", "_NET_WM_STATE_SKIP_TASKBAR", "_NET_WM_STATE_SKIP_PAGER", "_NET_WM_WINDOW_TYPE",
-    "_NET_WM_WINDOW_TYPE_DESKTOP", "_NET_WM_WINDOW_TYPE_DOCK", "_NET_WM_DESKTOP",
+    "_NET_WM_WINDOW_TYPE_DESKTOP", "_NET_WM_DESKTOP", "_NET_FRAME_EXTENTS",
 };
 static xcb_atom_t atoms[A_COUNT];
 static xcb_connection_t *xc;
 static xcb_screen_t *xscreen;
 static uint8_t randr_base;
 static bool have_randr, have_shape, x_dirty, x_rebuild;
+static xcb_colormap_t x_cmap;
 
 static bool x11_connect(void) {
     xdpy = XOpenDisplay(NULL);
@@ -644,6 +645,7 @@ static void x11_destroy_outs(void) {
         xcb_destroy_window(xc, o->win);
         free(o);
     }
+    if (x_cmap) { xcb_free_colormap(xc, x_cmap); x_cmap = 0; } // only once no window uses it
 }
 
 static void x11_add_out(int x, int y, int w, int h, xcb_visualid_t vis, uint8_t depth, xcb_colormap_t cmap) {
@@ -686,16 +688,19 @@ static void x11_build_outs(void) {
         for (xcb_visualtype_iterator_t v = xcb_depth_visuals_iterator(d.data); v.rem; xcb_visualtype_next(&v))
             if (v.data->visual_id == (xcb_visualid_t)vid) { depth = d.data->depth; break; }
     if (!depth) { vid = (EGLint)xscreen->root_visual; depth = xscreen->root_depth; }
-    xcb_colormap_t cmap = xcb_generate_id(xc);
+    xcb_colormap_t cmap = x_cmap = xcb_generate_id(xc);
     xcb_create_colormap(xc, XCB_COLORMAP_ALLOC_NONE, cmap, xscreen->root, (xcb_visualid_t)vid);
 
     bool added = false;
     if (have_randr) {
         xcb_randr_get_monitors_reply_t *m = xcb_randr_get_monitors_reply(xc, xcb_randr_get_monitors(xc, xscreen->root, 1), NULL);
         if (m) {
+            bool any_primary = false;
+            for (xcb_randr_monitor_info_iterator_t it = xcb_randr_get_monitors_monitors_iterator(m); it.rem; xcb_randr_monitor_info_next(&it))
+                any_primary = any_primary || it.data->primary;
             for (xcb_randr_monitor_info_iterator_t it = xcb_randr_get_monitors_monitors_iterator(m); it.rem; xcb_randr_monitor_info_next(&it)) {
                 xcb_randr_monitor_info_t *mi = it.data;
-                if (!cfg.all_monitors && !mi->primary && m->nMonitors > 1) continue;
+                if (!cfg.all_monitors && any_primary && !mi->primary) continue; // no primary set: the first one
                 x11_add_out(mi->x, mi->y, mi->width, mi->height, (xcb_visualid_t)vid, depth, cmap);
                 added = true;
                 if (!cfg.all_monitors) break;
@@ -704,7 +709,6 @@ static void x11_build_outs(void) {
         }
     }
     if (!added) x11_add_out(0, 0, xscreen->width_in_pixels, xscreen->height_in_pixels, (xcb_visualid_t)vid, depth, cmap);
-    xcb_free_colormap(xc, cmap);
     xcb_flush(xc);
     for (struct out *o = outs; o; o = o->next) draw_out(o);
     x_dirty = true;
@@ -779,13 +783,15 @@ static void x11_check_covered(void) {
         xcb_get_geometry_cookie_t *cg = malloc((size_t)n * sizeof *cg);
         xcb_translate_coordinates_cookie_t *ct = malloc((size_t)n * sizeof *ct);
         xcb_get_property_cookie_t *cs = malloc((size_t)n * sizeof *cs), *cy = malloc((size_t)n * sizeof *cy);
-        if (ca && cg && ct && cs && cy) {
+        xcb_get_property_cookie_t *cf = malloc((size_t)n * sizeof *cf);
+        if (ca && cg && ct && cs && cy && cf) {
             for (int k = 0; k < n; ++k) {
                 ca[k] = xcb_get_window_attributes(xc, wins[k]);
                 cg[k] = xcb_get_geometry(xc, wins[k]);
                 ct[k] = xcb_translate_coordinates(xc, wins[k], xscreen->root, 0, 0);
                 cs[k] = xcb_get_property(xc, 0, wins[k], atoms[A_WM_STATE], XCB_ATOM_ATOM, 0, 32);
                 cy[k] = xcb_get_property(xc, 0, wins[k], atoms[A_WINDOW_TYPE], XCB_ATOM_ATOM, 0, 32);
+                cf[k] = xcb_get_property(xc, 0, wins[k], atoms[A_FRAME_EXTENTS], XCB_ATOM_CARDINAL, 0, 4);
             }
             for (int k = 0; k < n; ++k) {
                 xcb_get_window_attributes_reply_t *a = xcb_get_window_attributes_reply(xc, ca[k], NULL);
@@ -793,16 +799,26 @@ static void x11_check_covered(void) {
                 xcb_translate_coordinates_reply_t *t = xcb_translate_coordinates_reply(xc, ct[k], NULL);
                 xcb_get_property_reply_t *s = xcb_get_property_reply(xc, cs[k], NULL);
                 xcb_get_property_reply_t *y = xcb_get_property_reply(xc, cy[k], NULL);
+                xcb_get_property_reply_t *f = xcb_get_property_reply(xc, cf[k], NULL);
+                // Panels and docks count too: like the taskbar on Windows, they hide the wallpaper under them.
                 bool counts = a && g && t && a->map_state == XCB_MAP_STATE_VIEWABLE && !prop_has(s, atoms[A_STATE_HIDDEN]) &&
-                              !prop_has(y, atoms[A_TYPE_DESKTOP]) && !prop_has(y, atoms[A_TYPE_DOCK]);
+                              !prop_has(y, atoms[A_TYPE_DESKTOP]);
                 if (counts && ok) {
                     struct rect w = {t->dst_x, t->dst_y, t->dst_x + g->width, t->dst_y + g->height};
+                    // The client area leaves out the window manager's frame; a maximized window's title
+                    // bar alone is more than the sliver allowance, so add the frame back.
+                    if (f && f->format == 32 && xcb_get_property_value_length(f) == 16) {
+                        const uint32_t *e = xcb_get_property_value(f); // left, right, top, bottom
+                        if (e[0] < 4096 && e[1] < 4096 && e[2] < 4096 && e[3] < 4096) {
+                            w.x0 -= (int)e[0]; w.x1 += (int)e[1]; w.y0 -= (int)e[2]; w.y1 += (int)e[3];
+                        }
+                    }
                     for (size_t m = 0; m < nouts && ok; ++m) ok = rects_subtract(&vis[m], w);
                 }
-                free(a); free(g); free(t); free(s); free(y);
+                free(a); free(g); free(t); free(s); free(y); free(f);
             }
         } else ok = false;
-        free(ca); free(cg); free(ct); free(cs); free(cy);
+        free(ca); free(cg); free(ct); free(cs); free(cy); free(cf);
     }
     free(list);
 
@@ -903,12 +919,6 @@ static int on_props(sd_bus_message *m, void *u, sd_bus_error *e) {
     update_play_state();
     return 0;
 }
-static int on_lock(sd_bus_message *m, void *u, sd_bus_error *e) {
-    (void)m; (void)e;
-    locked = u != NULL;
-    update_play_state();
-    return 0;
-}
 static int on_sleep(sd_bus_message *m, void *u, sd_bus_error *e) {
     (void)u; (void)e;
     int b = 0;
@@ -930,8 +940,7 @@ static void dbus_init(void) {
     sd_bus_message_unref(reply);
     const char *props = "org.freedesktop.DBus.Properties";
     if (session_path[0]) {
-        sd_bus_match_signal(bus, NULL, "org.freedesktop.login1", session_path, "org.freedesktop.login1.Session", "Lock", on_lock, (void *)1);
-        sd_bus_match_signal(bus, NULL, "org.freedesktop.login1", session_path, "org.freedesktop.login1.Session", "Unlock", on_lock, NULL);
+        // LockedHint, not the Lock/Unlock signals: those ask lockers to act, and many never send Unlock.
         sd_bus_match_signal(bus, NULL, NULL, session_path, props, "PropertiesChanged", on_props, NULL);
     }
     sd_bus_match_signal(bus, NULL, "org.freedesktop.login1", "/org/freedesktop/login1", "org.freedesktop.login1.Manager",
@@ -992,6 +1001,15 @@ static bool sock_listen(void) {
 
 static void apply_config(bool monitors_changed);
 
+static void reload(void) {
+    bool all = cfg.all_monitors;
+    char video[PATH_MAX];
+    copy_str(video, sizeof video, cfg.video);
+    load_config();
+    if (strcmp(video, cfg.video) && file_exists(cfg.video)) { waiting_saved = false; load(cfg.video); }
+    apply_config(all != cfg.all_monitors);
+}
+
 static void handle_client(void) {
     int fd = accept4(ctl_fd, NULL, NULL, SOCK_CLOEXEC);
     if (fd < 0) return;
@@ -1017,14 +1035,8 @@ static void handle_client(void) {
     } else if (!strcmp(buf, "pause")) { manual_pause = true; update_play_state(); }
     else if (!strcmp(buf, "resume")) { manual_pause = false; update_play_state(); }
     else if (!strcmp(buf, "toggle")) { manual_pause = !manual_pause; update_play_state(); }
-    else if (!strcmp(buf, "reload")) {
-        bool all = cfg.all_monitors;
-        char video[PATH_MAX];
-        copy_str(video, sizeof video, cfg.video);
-        load_config();
-        if (strcmp(video, cfg.video) && file_exists(cfg.video)) { waiting_saved = false; load(cfg.video); }
-        apply_config(all != cfg.all_monitors);
-    } else if (!strcmp(buf, "quit")) quitting = true;
+    else if (!strcmp(buf, "reload")) reload();
+    else if (!strcmp(buf, "quit")) quitting = true;
     else if (!strcmp(buf, "status")) {
         snprintf(reply, sizeof reply, "kumowall %s - %s\nvideo: %s\n", KUMOWALL_VERSION_STR, state_text(), have_source ? source : "(none)");
     } else snprintf(reply, sizeof reply, "error: unknown command\n");
@@ -1282,7 +1294,7 @@ int main(int argc, char **argv) {
         if (p[4].revents) {
             struct signalfd_siginfo si;
             if (read(sig_fd, &si, sizeof si) == sizeof si) {
-                if (si.ssi_signo == SIGHUP) { load_config(); apply_config(true); }
+                if (si.ssi_signo == SIGHUP) reload();
                 else quitting = true;
             }
         }
