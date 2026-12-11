@@ -34,10 +34,15 @@ private let kAuthor = "Jiahang Ying"
 private let kURL = "https://github.com/yingjiahang/kumowall"
 private let kPowerChanged = Notification.Name("kumowall.powerChanged")
 
-/// One borderless window per display, at desktop level: above the wallpaper, below the icons.
+/// Borderless windows at desktop level (above the wallpaper, below the icons). Each display gets a
+/// main one over its visible area and thin strips under the menu bar and the Dock, all showing the
+/// same picture lined up as one. Only the main one is watched for being covered: the menu bar and
+/// the Dock are see-through, so a window over them would never count as hidden, and a maximized
+/// window (which stops at them) would never pause the video.
 private struct Wall {
     let window: NSWindow
     let layer: AVPlayerLayer
+    let main: Bool
 }
 
 @MainActor
@@ -308,40 +313,57 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // NSScreen.main is the screen with the key window; the primary display is always screens[0].
         let screens = allDisplays ? NSScreen.screens : Array(NSScreen.screens.prefix(1))
         for screen in screens {
-            let w = NSWindow(contentRect: screen.frame, styleMask: .borderless, backing: .buffered, defer: false)
-            w.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopWindow)))
-            w.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenNone]
-            w.ignoresMouseEvents = true
-            w.isOpaque = true
-            w.hasShadow = false
-            w.backgroundColor = .black
-            w.isReleasedWhenClosed = false
-            w.animationBehavior = .none
-            w.setFrame(screen.frame, display: false)
-
-            let view = NSView(frame: NSRect(origin: .zero, size: screen.frame.size))
-            view.wantsLayer = true
-            let layer = AVPlayerLayer(player: player)
-            layer.videoGravity = .resizeAspectFill            // "cover": fill the display, crop the overflow
-            layer.frame = view.bounds
-            layer.autoresizingMask = [.layerWidthSizable, .layerHeightSizable]
-            layer.contentsScale = screen.backingScaleFactor
-            layer.backgroundColor = NSColor.black.cgColor
-            layer.actions = ["bounds": NSNull(), "position": NSNull(), "contents": NSNull()]
-            view.layer?.addSublayer(layer)
-            w.contentView = view
-
-            NotificationCenter.default.addObserver(self, selector: #selector(occlusionChanged),
-                                                   name: NSWindow.didChangeOcclusionStateNotification, object: w)
-            w.orderFront(nil)
-            walls.append(Wall(window: w, layer: layer))
+            let f = screen.frame, v = screen.visibleFrame
+            let strips = [
+                NSRect(x: f.minX, y: v.maxY, width: f.width, height: f.maxY - v.maxY),     // menu bar
+                NSRect(x: f.minX, y: f.minY, width: f.width, height: v.minY - f.minY),     // Dock at the bottom
+                NSRect(x: f.minX, y: v.minY, width: v.minX - f.minX, height: v.height),    // Dock on the left
+                NSRect(x: v.maxX, y: v.minY, width: f.maxX - v.maxX, height: v.height),    // Dock on the right
+            ].filter { $0.width >= 1 && $0.height >= 1 }
+            addWall(v.width >= 1 && v.height >= 1 ? v : f, screen: screen, player: player, main: true)
+            for rect in strips { addWall(rect, screen: screen, player: player, main: false) }
         }
         occlusionChanged()
     }
 
+    /// A window over `rect` (global coordinates) showing its part of the display-sized picture.
+    private func addWall(_ rect: NSRect, screen: NSScreen, player: AVPlayer, main: Bool) {
+        let w = NSWindow(contentRect: rect, styleMask: .borderless, backing: .buffered, defer: false)
+        w.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopWindow)))
+        w.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenNone]
+        w.ignoresMouseEvents = true
+        w.isOpaque = true
+        w.hasShadow = false
+        w.backgroundColor = .black
+        w.isReleasedWhenClosed = false
+        w.animationBehavior = .none
+        w.setFrame(rect, display: false)
+
+        let view = NSView(frame: NSRect(origin: .zero, size: rect.size))
+        view.wantsLayer = true
+        view.layer?.masksToBounds = true
+        let layer = AVPlayerLayer(player: player)
+        layer.videoGravity = .resizeAspectFill                // "cover": fill the display, crop the overflow
+        let f = screen.frame                                  // the whole display, placed so all parts line up
+        layer.frame = NSRect(x: f.minX - rect.minX, y: f.minY - rect.minY, width: f.width, height: f.height)
+        layer.contentsScale = screen.backingScaleFactor
+        layer.backgroundColor = NSColor.black.cgColor
+        layer.actions = ["bounds": NSNull(), "position": NSNull(), "contents": NSNull()]
+        view.layer?.addSublayer(layer)
+        w.contentView = view
+
+        if main {
+            NotificationCenter.default.addObserver(self, selector: #selector(occlusionChanged),
+                                                   name: NSWindow.didChangeOcclusionStateNotification, object: w)
+        }
+        w.orderFront(nil)
+        walls.append(Wall(window: w, layer: layer, main: main))
+    }
+
     /// The window server works out coverage for us, windows added together, Spaces and full-screen apps included.
     @objc private func occlusionChanged() {
-        allCovered = !walls.isEmpty && walls.allSatisfy { !$0.window.occlusionState.contains(.visible) }
+        let mains = walls.filter(\.main)
+        allCovered = !mains.isEmpty && mains.allSatisfy { !$0.window.occlusionState.contains(.visible) }
         updatePlayState()
     }
 
