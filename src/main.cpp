@@ -1365,8 +1365,15 @@ static LRESULT CALLBACK MainProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
 
     case WM_COPYDATA: { // second instance passed a video path
         auto* cds = (COPYDATASTRUCT*)lp;
-        if (cds->dwData == 1 && cds->cbData >= sizeof(wchar_t))
-            SetVideo(std::wstring((const wchar_t*)cds->lpData, cds->cbData / sizeof(wchar_t) - 1));
+        if (cds->dwData != 1 || !cds->lpData || cds->cbData < sizeof(wchar_t)) return FALSE;
+        // Any process can send this message: take the text only up to its first NUL and check
+        // that it names a file before switching to it.
+        const wchar_t* text = (const wchar_t*)cds->lpData;
+        size_t len = wcsnlen(text, cds->cbData / sizeof(wchar_t));
+        if (len == 0 || len >= 32768) return FALSE;
+        std::wstring path(text, len);
+        if (!FileExists(path)) return FALSE;
+        SetVideo(path);
         return TRUE;
     }
 
