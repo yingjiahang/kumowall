@@ -49,10 +49,13 @@ $(BUILD)/kumowall: kumowall.c ../src/version.h $(PROTO_H) $(PROTO_C) | $(BUILD)
 $(BUILD):
 	mkdir -p $@
 
-$(BUILD)/%-client-protocol.h: | $(BUILD)
-	$(SCANNER) client-header $(filter %/$*.xml,$(PROTOCOLS)) $@
-$(BUILD)/%-protocol.c: | $(BUILD)
-	$(SCANNER) private-code $(filter %/$*.xml,$(PROTOCOLS)) $@
+# The glue is regenerated when its protocol file changes.
+PCT := %
+.SECONDEXPANSION:
+$(BUILD)/%-client-protocol.h: $$(filter $$(PCT)/$$*.xml,$$(PROTOCOLS)) | $(BUILD)
+	$(SCANNER) client-header $< $@
+$(BUILD)/%-protocol.c: $$(filter $$(PCT)/$$*.xml,$$(PROTOCOLS)) | $(BUILD)
+	$(SCANNER) private-code $< $@
 
 install: $(BUILD)/kumowall
 	install -Dm755 $(BUILD)/kumowall $(DESTDIR)$(PREFIX)/bin/kumowall
