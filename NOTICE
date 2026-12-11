@@ -1,0 +1,21 @@
+kumowall
+Copyright (C) 2026 Jiahang Ying
+https://github.com/yingjiahang/kumowall
+
+kumowall is licensed under the GNU General Public License version 3 (see
+LICENSE), with the following additional terms under section 7 of that license.
+
+1. Author attribution (section 7(b)). Every copy of kumowall, and every work
+   based on it, must keep the following, unchanged:
+     a. the notice "Copyright (C) 2026 Jiahang Ying" and the project link
+        https://github.com/yingjiahang/kumowall in the program's About screen
+        or, if it has no About screen, in its other Appropriate Legal Notices;
+     b. the same notice in the source files that carry it, and this NOTICE
+        file.
+   You may add your own name and credits next to them.
+
+2. Marking modified versions (section 7(c)). A modified version must say, in
+   the same place, that it has been changed from the original kumowall, so it
+   isn't mistaken for the original.
+
+These terms apply to kumowall's code.
