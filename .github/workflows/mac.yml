@@ -3,7 +3,7 @@ name: mac
 
 on:
   push:
-    branches: [mac]
+    branches: [main, mac]
     paths: ['mac/**', 'src/version.h', '.github/workflows/mac.yml']
   pull_request:
     paths: ['mac/**', 'src/version.h', '.github/workflows/mac.yml']
