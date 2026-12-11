@@ -2,3 +2,4 @@
 *.mp4 binary
 *.ico binary
 *.png binary
+*.sh text eol=lf

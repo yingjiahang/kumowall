@@ -1,0 +1,31 @@
+# Builds the macOS app on a real Mac and keeps it as a downloadable artifact (Actions > run > Artifacts).
+name: mac
+
+on:
+  push:
+    branches: [mac]
+    paths: ['mac/**', 'src/version.h', '.github/workflows/mac.yml']
+  pull_request:
+    paths: ['mac/**', 'src/version.h', '.github/workflows/mac.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: mac/build.sh
+      - name: Check the binary
+        run: |
+          lipo -info mac/build/kumowall.app/Contents/MacOS/kumowall
+          plutil -lint mac/build/kumowall.app/Contents/Info.plist
+      - name: Zip
+        run: cd mac/build && ditto -c -k --keepParent kumowall.app kumowall-mac.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kumowall-mac
+          path: mac/build/kumowall-mac.zip
