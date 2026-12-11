@@ -151,6 +151,7 @@ static std::wstring      g_convSource;   // the video the copy is being made fro
 
 static void UpdatePlayState();
 static void SaveConfig();
+static void CALLBACK WinEventProc(HWINEVENTHOOK, DWORD, HWND, LONG, LONG, DWORD, DWORD);
 
 // ---------------------------------------------------------------------------------------------
 // Config (ini in %APPDATA%\kumowall)
@@ -772,6 +773,25 @@ static void CheckOcclusion() {
     UpdatePlayState();
 }
 
+// Event-driven occlusion updates (foreground change, minimize/restore, move/size end, virtual desktops).
+// Installed only while they could change anything: while locked, on battery, with the screen off or
+// paused, no window event wakes kumowall at all.
+static void SetHooks(bool on) {
+    if (on == (g_hooks[0] != nullptr)) return;
+    if (on) {
+        g_hooks[0] = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND, nullptr, WinEventProc, 0, 0,
+                                     WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+        g_hooks[1] = SetWinEventHook(EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED, nullptr, WinEventProc, 0, 0,
+                                     WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+    } else {
+        for (auto& hk : g_hooks) {
+            if (hk) UnhookWinEvent(hk);
+            hk = nullptr;
+        }
+        KillTimer(g_main, TIMER_OCC_DEBOUNCE);
+    }
+}
+
 static void UpdatePlayState() {
     bool blocked = g_manualPause || g_locked || g_displayOff || (g_cfg.pauseOnBattery && g_onBattery) ||
                    g_convThread; // making a lighter copy: give it the whole PC, it's quicker that way
@@ -788,7 +808,9 @@ static void UpdatePlayState() {
     // Watch for windows covering the desktop only while that could change anything.
     // While everything is covered, poll faster (EnumWindows costs microseconds) so un-maximizing or
     // closing a window, which fire no event we hook, resumes within a quarter second.
-    if (g_ready && !blocked) SetTimer(g_main, TIMER_OCCLUSION, g_allCovered ? 250 : 1000, nullptr);
+    const bool watch = g_ready && !blocked;
+    SetHooks(watch);
+    if (watch) SetTimer(g_main, TIMER_OCCLUSION, g_allCovered ? 250 : 1000, nullptr);
     else KillTimer(g_main, TIMER_OCCLUSION);
     Tray(NIM_MODIFY);
 }
@@ -1439,12 +1461,6 @@ int WINAPI wWinMain(_In_ HINSTANCE inst, _In_opt_ HINSTANCE, _In_ PWSTR, _In_ in
     SYSTEM_POWER_STATUS sps;
     if (GetSystemPowerStatus(&sps)) g_onBattery = sps.ACLineStatus == 0;
 
-    // Event-driven occlusion updates (foreground change, minimize/restore, move/size end, virtual desktops).
-    g_hooks[0] = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND, nullptr, WinEventProc, 0, 0,
-                                 WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
-    g_hooks[1] = SetWinEventHook(EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED, nullptr, WinEventProc, 0, 0,
-                                 WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
-
     if (!InitD3D()) {
         MessageBoxW(nullptr, L"Direct3D 11 is not available.", kAppName, MB_ICONERROR);
         return 1;
@@ -1483,12 +1499,16 @@ int WINAPI wWinMain(_In_ HINSTANCE inst, _In_opt_ HINSTANCE, _In_ PWSTR, _In_ in
         DispatchMessageW(&m);
     }
 
+    // A lighter copy in progress stops at its next frame. If it's stuck (say, reading from a network
+    // drive that went away), don't pull Media Foundation out from under it: skip the MF/COM shutdown
+    // below and let process exit end the thread.
+    bool convStuck = false;
     if (g_convThread) {
         g_convCancel = true;
-        WaitForSingleObject(g_convThread, 10000);
+        convStuck = WaitForSingleObject(g_convThread, 10000) != WAIT_OBJECT_0;
         CloseHandle(g_convThread);
     }
-    for (auto hk : g_hooks) if (hk) UnhookWinEvent(hk);
+    SetHooks(false);
     UnregisterPowerSettingNotification(pn1);
     UnregisterPowerSettingNotification(pn2);
     WTSUnRegisterSessionNotification(g_main);
@@ -1502,8 +1522,10 @@ int WINAPI wWinMain(_In_ HINSTANCE inst, _In_opt_ HINSTANCE, _In_ PWSTR, _In_ in
     g_mgr.Reset();
     g_dcomp.Reset();
     g_dev.Reset();
-    MFShutdown();
-    CoUninitialize();
+    if (!convStuck) {
+        MFShutdown();
+        CoUninitialize();
+    }
     CloseHandle(mutex);
     return (int)m.wParam;
 }
