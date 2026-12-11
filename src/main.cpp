@@ -147,6 +147,7 @@ static bool     g_tipsBalloon = false; // the last balloon was the "may be heavy
 static HANDLE            g_convThread = nullptr;
 static std::atomic<bool> g_convCancel{false};
 static int               g_convPct = 0;
+static std::wstring      g_convSource;   // the video the copy is being made from
 
 static void UpdatePlayState();
 static void SaveConfig();
@@ -329,24 +330,34 @@ static void LoadVideo() {
     ShutdownEngine();
     ++g_engineGen;
     g_loadFailed = false;
+    g_perf.known = false; // describes the previous video until DetectVideo runs for this one
     Tray(NIM_MODIFY);
     if (g_source.empty() || !g_mgr) return;
 
+    auto fail = [] {
+        if (g_engine) {
+            g_engine->Shutdown();
+            g_engine.Reset();
+        }
+        g_loadFailed = true;
+        Tray(NIM_MODIFY);
+    };
     ComPtr<IMFMediaEngineClassFactory> factory;
     ComPtr<IMFAttributes> attr;
     if (FAILED(CoCreateInstance(CLSID_MFMediaEngineClassFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory))) ||
-        FAILED(MFCreateAttributes(&attr, 3)))
+        FAILED(MFCreateAttributes(&attr, 3))) {
+        fail();
         return;
+    }
     auto* notify = new EngineNotify(g_engineGen);
     attr->SetUnknown(MF_MEDIA_ENGINE_CALLBACK, notify);
     notify->Release();
     attr->SetUnknown(MF_MEDIA_ENGINE_DXGI_MANAGER, g_mgr.Get());
     attr->SetUINT32(MF_MEDIA_ENGINE_VIDEO_OUTPUT_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM);
-    if (FAILED(factory->CreateInstance(MF_MEDIA_ENGINE_FORCEMUTE, attr.Get(), &g_engine))) return;
     ComPtr<IMFMediaEngineEx> ex;
-    if (FAILED(g_engine.As(&ex)) || FAILED(ex->EnableWindowlessSwapchainMode(TRUE))) {
-        g_engine->Shutdown();
-        g_engine.Reset();
+    if (FAILED(factory->CreateInstance(MF_MEDIA_ENGINE_FORCEMUTE, attr.Get(), &g_engine)) || FAILED(g_engine.As(&ex)) ||
+        FAILED(ex->EnableWindowlessSwapchainMode(TRUE))) {
+        fail();
         return;
     }
 
@@ -419,6 +430,7 @@ static HWND FindDesktopParent(HWND* insertAfter) {
     // have the caller retry. Only after ~20s of that, fall back to Progman, beneath the icons if they're there.
     if (++g_parentRetries <= 10) return nullptr;
     g_legacyDesktop = false;
+    g_parentRetries = 0;
     *insertAfter = defView ? defView : HWND_BOTTOM;
     return progman;
 }
@@ -988,6 +1000,7 @@ static void StartLighterCopy() {
     g_convPct = 0;
     g_convThread = CreateThread(nullptr, 0, CopyThread, j, 0, nullptr);
     if (!g_convThread) { delete j; return; }
+    g_convSource = g_source;
     UpdatePlayState(); // pauses the wallpaper while the copy is made
     Tray(NIM_MODIFY);
 }
@@ -1266,7 +1279,12 @@ static LRESULT CALLBACK MainProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                 g_convThread = nullptr;
             }
             g_tipsBalloon = false;
-            if (wp == 1) {
+            if (wp == 1 && g_source != g_convSource) {
+                // Another video was chosen while the copy was being made: keep it, just say where the copy is.
+                UpdatePlayState();
+                std::wstring note = L"Lighter copy saved (not in use):\n" + out->substr(out->find_last_of(L'\\') + 1);
+                Tray(NIM_MODIFY, note.c_str());
+            } else if (wp == 1) {
                 g_cfg.tipsShownFor = *out; // the copy is the light version: don't warn about it
                 SetVideo(*out);
                 std::wstring note = L"Now using the lighter copy:\n" + out->substr(out->find_last_of(L'\\') + 1);
@@ -1369,7 +1387,8 @@ int WINAPI wWinMain(_In_ HINSTANCE inst, _In_opt_ HINSTANCE, _In_ PWSTR, _In_ in
         LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
         if (argv && argc > 1) {
             wchar_t full[2048];
-            if (GetFullPathNameW(argv[1], 2048, full, nullptr) && GetFileAttributesW(full) != INVALID_FILE_ATTRIBUTES)
+            DWORD n = GetFullPathNameW(argv[1], 2048, full, nullptr);
+            if (n && n < 2048 && FileExists(full))
                 argPath = full;
         }
         LocalFree(argv);
