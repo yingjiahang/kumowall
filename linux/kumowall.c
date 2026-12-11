@@ -201,7 +201,9 @@ static void update_play_state(void);
 
 static const char *state_text(void) {
     if (load_failed) return "couldn't play the video - choose another with: kumowall VIDEO";
-    if (!loaded) return have_source ? "loading" : "no video - choose one with: kumowall VIDEO";
+    if (!loaded) return have_source ? "loading"
+                      : waiting_saved ? "waiting for the saved video's drive to be mounted"
+                      : "no video - choose one with: kumowall VIDEO";
     if (manual_pause) return "paused";
     if (playing) return waiting_saved ? "playing the clouds while the saved video's drive isn't there" : "playing";
     // Automatic pauses say why, so a still wallpaper never looks like a bug.
@@ -362,17 +364,21 @@ static void arm_hidden_timer(void) {
 // mpv has a new frame: show it on every monitor the compositor is ready for.
 static void on_render_update(void) {
     if (!mpv_gl || !(mpv_render_context_update(mpv_gl) & MPV_RENDER_UPDATE_FRAME)) return;
-    bool drew = false;
+    bool drew = false, waiting = false;
     for (struct out *o = outs; o; o = o->next) {
         if (!o->egl) continue;
-        if (o->frame) { o->missed = true; continue; } // previous frame not shown yet (or hidden)
+        if (o->frame) { // previous frame not shown yet (or hidden)
+            o->missed = true;
+            waiting = waiting || !o->hidden;
+            continue;
+        }
         draw_out(o);
         drew = true;
     }
-    if (drew) {
-        mpv_render_context_report_swap(mpv_gl);
-        arm_hidden_timer();
-    }
+    if (drew) mpv_render_context_report_swap(mpv_gl);
+    // Also when nothing was drawn: a surface that went hidden while playback was paused must
+    // still be noticed once playback resumes, or the video would keep decoding for nobody.
+    if (drew || waiting) arm_hidden_timer();
 }
 
 static void recompute_hidden(void) {
@@ -963,11 +969,18 @@ static void sock_init_path(void) {
     else snprintf(sock_path, sizeof sock_path, "/tmp/kumowall-%u.sock", (unsigned)getuid());
 }
 
+// Only our own user may be on the other end: the /tmp fallback path is a shared directory.
+static bool peer_is_us(int fd) {
+    struct ucred c;
+    socklen_t len = sizeof c;
+    return getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &c, &len) == 0 && c.uid == getuid();
+}
+
 static int sock_connect(void) {
     int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
     struct sockaddr_un a = {.sun_family = AF_UNIX};
     copy_str(a.sun_path, sizeof a.sun_path, sock_path);
-    if (fd >= 0 && connect(fd, (struct sockaddr *)&a, sizeof a) == 0) return fd;
+    if (fd >= 0 && connect(fd, (struct sockaddr *)&a, sizeof a) == 0 && peer_is_us(fd)) return fd;
     if (fd >= 0) close(fd);
     return -1;
 }
@@ -1013,6 +1026,7 @@ static void reload(void) {
 static void handle_client(void) {
     int fd = accept4(ctl_fd, NULL, NULL, SOCK_CLOEXEC);
     if (fd < 0) return;
+    if (!peer_is_us(fd)) { close(fd); return; }
     struct timeval tv = {0, 200000};
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
     char buf[PATH_MAX + 32];
@@ -1304,6 +1318,7 @@ int main(int argc, char **argv) {
             mount_fd = -1;
             if (file_exists(cfg.video)) { waiting_saved = false; load(cfg.video); }
         }
+        if (!waiting_saved && mount_fd >= 0) { close(mount_fd); mount_fd = -1; } // no longer needed
         if (!wl && x_dirty) x11_check_covered();
     }
 
