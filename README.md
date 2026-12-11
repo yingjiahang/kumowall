@@ -50,6 +50,26 @@ kumowall.exe "D:\videos\wallpaper.mp4"
 
 Settings are stored in `%APPDATA%\kumowall\kumowall.ini`.
 
+## Linux
+
+There's a native Linux version in `linux/`. It's one C file, `linux/kumowall.c`, built on libmpv. It works on Wayland compositors with wlr-layer-shell (KDE Plasma, Sway, Hyprland, river, labwc, Wayfire, COSMIC, niri and others) and on X11. GNOME on Wayland doesn't let apps draw the wallpaper, so it needs a GNOME Shell extension instead.
+
+It works the same way. The video is hardware-decoded (VA-API, VDPAU or NVDEC) once for all monitors and drawn under everything else. Audio is never decoded. It pauses when windows cover the desktop. On Wayland it also pauses when the screen is off or locked, because the compositor stops showing it. It also pauses when you lock the session, while the PC goes to sleep, on battery (you can turn that off) and in the power-saver profile. Nothing is polled: it waits on events from the compositor, the X server and D-Bus.
+
+To run it, download the tarball for your CPU from Releases and unpack it. It needs mpv's library: `libmpv2` on Debian/Ubuntu, `mpv-libs` on Fedora, `mpv` on Arch. The prebuilt binary is built on Ubuntu 24.04, so it needs glibc 2.39 or newer. On older systems, build it yourself.
+
+```
+kumowall ~/Videos/clouds.mp4     # set the video (starts kumowall if needed)
+kumowall --status                # what it's doing, and why if it's idle
+kumowall --pause | --resume | --quit
+kumowall --autostart on          # start when you log in
+kumowall --help                  # everything else
+```
+
+Settings are stored in `~/.config/kumowall/kumowall.conf`. If your graphics driver has trouble with GPU decoding, set `hwdec=no` there.
+
+To build it, install the packages listed at the top of `linux/Makefile` and run `make -C linux`. The binary ends up in `linux/build/kumowall`. `make -C linux install` puts it in `~/.local/bin`. `make -C linux NATIVE=1` tunes it for your exact CPU.
+
 ## License
 
 Copyright (C) 2026 Jiahang Ying

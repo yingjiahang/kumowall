@@ -1,0 +1,39 @@
+# Builds the Linux binary natively on x86-64 and ARM64 and keeps each tarball as a downloadable
+# artifact (Actions > run > Artifacts).
+name: linux
+
+on:
+  push:
+    branches: [linux]
+    paths: ['linux/**', 'src/version.h', '.github/workflows/linux.yml']
+  pull_request:
+    paths: ['linux/**', 'src/version.h', '.github/workflows/linux.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends build-essential pkg-config libmpv-dev libwayland-dev \
+            wayland-protocols libegl-dev libx11-xcb-dev libxcb-randr0-dev libxcb-shape0-dev libsystemd-dev
+      - name: Build
+        run: make -C linux release
+      - name: Check the binary
+        run: |
+          file linux/build/kumowall
+          linux/build/kumowall --about
+          sha256sum linux/build/kumowall-*.tar.gz linux/build/kumowall
+      - uses: actions/upload-artifact@v5
+        with:
+          name: kumowall-linux-${{ runner.arch }}
+          path: linux/build/kumowall-*.tar.gz
